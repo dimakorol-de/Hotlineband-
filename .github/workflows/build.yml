@@ -20,9 +20,9 @@ jobs:
       - name: Install AIoT Toolkit
         run: npm install -g aiot-toolkit
       - name: Build RPK
-        run: aiot-build
+        run: npx aiot build
       - name: Upload RPK
         uses: actions/upload-artifact@v4
         with:
-          name: Hotline-Miami-Band11-RPK
+          name: hotlineband
           path: dist/*.rpk
