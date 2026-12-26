@@ -13,14 +13,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '18'
-      - name: Generate App Icon
+      - name: Prepare Icon and Sign Keys
         run: |
-          mkdir -p src/common
+          mkdir -p src/common sign/debug
           node -e "const fs=require('fs');fs.writeFileSync('src/common/logo.png',Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAR0lEQVR4nO3BMQEAAADCoPVPbQ0PoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+DMYAAAF0983wAAAAAElFTkSuQmCC','base64'));"
+          openssl req -newkey rsa:2048 -nodes -keyout sign/debug/private.pem -x509 -days 3650 -out sign/debug/certificate.pem -subj "/CN=hotlineband"
       - name: Install AIoT Toolkit
         run: npm install -g aiot-toolkit
       - name: Build RPK
-        run: npx aiot build
+        run: |
+          npx aiot build
+          ls -la dist/
       - name: Upload RPK
         uses: actions/upload-artifact@v4
         with:
