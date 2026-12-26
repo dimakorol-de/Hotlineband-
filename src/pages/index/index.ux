@@ -1,0 +1,1378 @@
+<template>
+  <div class="root">
+    <canvas
+      id="gameCanvas"
+      class="canvas"
+      ontouchstart="onTouchStart"
+      ontouchmove="onTouchMove"
+      ontouchend="onTouchEnd"
+      ontouchcancel="onTouchEnd"
+    ></canvas>
+  </div>
+</template>
+
+<style>
+  .root {
+    width: 212px;
+    height: 520px;
+    background-color: #000000;
+  }
+  .canvas {
+    width: 212px;
+    height: 520px;
+  }
+</style>
+
+<script>
+import vibrator from '@system.vibrator'
+import storage from '@system.storage'
+
+const MASK_SPRITES = {
+  0: [
+    '........KKKKKK........',
+    '.......KRRRRRRK.......',
+    '......KRRRRRRRRK......',
+    '.....KRRRRRRRRRRK.....',
+    '.....KWWWWWWWWWWK.....',
+    '....KWWWWWWWWWWWWK....',
+    '...KWWWWWWWWWWWWWWK...',
+    '...KWWKKWWWWWWKKWWK...',
+    '...KWWKKWWWWWWKKWWK...',
+    '...KWWWWYYYYYYWWWWK...',
+    '..KWWWWYYYYYYYYWWWWK..',
+    '..KWWWYYYYYYYYYYWWWK..',
+    '...KWWWOOOOOOOOOWWK...',
+    '....KWWWYYYYYYWWWK....',
+    '.....KWWWWWWWWWWK.....',
+    '......KRRRRRRRRK......',
+    '.......KRRRRRRK.......',
+    '........KKKKKK........'
+  ],
+  1: [
+    '..KKKK..........KKKK..',
+    '.KOOOOOK......KOOOOOK.',
+    '.KOOKOOOKKKKKKOOOKOOK.',
+    '.KOOOOOOOOOOOOOOOOOOK.',
+    'KOOOKKOOOOOOOOOOKKOOOK',
+    'KOOOOOOOOOOOOOOOOOOOOK',
+    'KOOWWWKOOOOOOOOKWWWOOK',
+    'KOOWKKWOOOOOOOOWKKWOOK',
+    'KOOOKKOOOOOPOOOOOKKOOK',
+    '.KWWWWWWWPPPPWWWWWWWK.',
+    '.KWKKWWWWKKKKWWWWKKWK.',
+    '.KWWWWKKKRRRRKKKWWWWK.',
+    '..KWWKWWWRRRRWWWKWWK..',
+    '..KWWKRRRRRRRRRRKWWK..',
+    '...KWKRRRRRRRRRRKWK...',
+    '...KWWKKKKKKKKKKWWK...',
+    '....KWWWWWWWWWWWWK....',
+    '.....KKKKKKKKKKKK.....'
+  ],
+  2: [
+    '...KKKK........KKKK...',
+    '..KBBBBK......KBBBBK..',
+    '..KBKKBBKKKKKKBBKKBK..',
+    '..KBBBBBBBBBBBBBBBBK..',
+    '.KKBBBBBBBBBBBBBBBBBK.',
+    'KKKBBBBBBBBBBBBBBBBBBK',
+    'KKKBBWWKBBBBBBKWWBBBBK',
+    'KKKBBWKWBBBBBBWKWBBBBK',
+    '.KKBBBBBBBBBBBBBBBBBK.',
+    '..KBBBBBBBBBBBBBBBBK..',
+    '...KBBBBDDDDDDBBBBK...',
+    '...KBBBDDDDDDDDBBBK...',
+    '....KBBDDKDDKDDDBK....',
+    '....KBBDDDDDDDDDBK....',
+    '.....KBBDDDDDDDBK.....',
+    '......KBBBBBBBBK......',
+    '.......KKKKKKKK.......',
+    '......................'
+  ]
+}
+
+const PAL = {
+  K: '#120814',
+  R: '#e61938',
+  W: '#f8f9fa',
+  Y: '#ffd60a',
+  O: '#ff8500',
+  P: '#ff70a6',
+  B: '#8d5524',
+  D: '#5c3317'
+}
+
+export default {
+  data: {
+    ctx: null, timer: null, stickId: null,
+    stickBase: { x: 65, y: 106 }, stickPos: { x: 65, y: 106 },
+    moveVec: { x: 0, y: 0 },
+    cam: { x: 0, y: 0 },
+    player: null,
+    enemies: [], bullets: [], items: [], walls: [], doors: [], props: [],
+    blood: [], casings: [], particles: [],
+    lockedEnemy: null, lockedVisible: false,
+    score: 0, bestScore: 0, combo: 1, maxCombo: 1, comboTimer: 0,
+    levelIdx: 0, maxUnlocked: 0,
+    maskIdx: 0,
+    state: 'main_menu',
+    resetConfirm: false,
+    shake: 0, tick: 0, clearGrade: 'A+'
+  },
+
+  onReady() {
+    const canvas = this.$element('gameCanvas')
+    this.ctx = canvas.getContext('2d')
+    this.loadSave()
+    this.prepareLevel(this.levelIdx, true)
+    this.timer = setInterval(() => this.loop(), 25)
+  },
+
+  onDestroy() {
+    if (this.timer) clearInterval(this.timer)
+  },
+
+  vibe(mode = 'short') {
+    try { vibrator.vibrate({ mode }) } catch (e) {}
+  },
+
+  loadSave() {
+    try {
+      storage.get({
+        key: 'hm11_orig_lvl',
+        success: (val) => {
+          const n = parseInt(val, 10)
+          if (!isNaN(n) && n >= 0 && n < 30) {
+            this.maxUnlocked = n
+            this.levelIdx = n
+          }
+        }
+      })
+      storage.get({
+        key: 'hm11_best_score',
+        success: (val) => {
+          const s = parseInt(val, 10)
+          if (!isNaN(s) && s > 0) this.bestScore = s
+        }
+      })
+    } catch (e) {}
+  },
+
+  saveProgress() {
+    try {
+      storage.set({ key: 'hm11_orig_lvl', value: String(this.maxUnlocked) })
+      if (this.score > this.bestScore) {
+        this.bestScore = this.score
+        storage.set({ key: 'hm11_best_score', value: String(this.bestScore) })
+      }
+    } catch (e) {}
+  },
+
+  getMasks() {
+    return [
+      { id: 'RICHARD', perk: 'DEFAULT MASK', color: '#ffd60a' },
+      { id: 'TONY', perk: 'FISTS OF FURY', color: '#ff8500' },
+      { id: 'DON JUAN', perk: 'LETHAL DOORS', color: '#d48c59' }
+    ]
+  },
+
+  spawnBlood(x, y, count = 8) {
+    for (let i = 0; i < count; i++) {
+      this.blood.push({
+        x: x + (Math.random() - 0.5) * 20,
+        y: y + (Math.random() - 0.5) * 20,
+        r: 2.5 + Math.random() * 4.5
+      })
+    }
+    if (this.blood.length > 110) this.blood.splice(0, 20)
+  },
+
+  spawnCasing(x, y, angle) {
+    const side = angle + Math.PI / 2 + (Math.random() - 0.5) * 0.5
+    this.casings.push({
+      x: x + Math.cos(side) * 6,
+      y: y + Math.sin(side) * 6
+    })
+    if (this.casings.length > 60) this.casings.shift()
+  },
+
+  spawnSparks(x, y, color, count = 6) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2
+      const s = 1.5 + Math.random() * 3.5
+      this.particles.push({
+        x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+        life: 10 + Math.random() * 8, color
+      })
+    }
+  },
+
+  buildLevelData(idx) {
+    const act = Math.floor(idx / 10)
+    const style = idx % 5
+    const W = 680, H = 360
+
+    const walls = [
+      { x: 145, y: 12, w: W - 155, h: 10 },
+      { x: 145, y: H - 22, w: W - 155, h: 10 },
+      { x: 145, y: 12, w: 10, h: 132 },
+      { x: 145, y: 216, w: 10, h: H - 228 },
+      { x: W - 20, y: 12, w: 10, h: H - 24 }
+    ]
+    const doors = [
+      { x: 145, y: 144, w: 10, h: 72, open: false, vert: true }
+    ]
+    const props = []
+    let spawns = []
+    const startPos = { x: 96, y: 180 }
+
+    if (style === 0) {
+      walls.push(
+        { x: 280, y: 12, w: 8, h: 125 }, { x: 280, y: 223, w: 8, h: 125 },
+        { x: 280, y: 129, w: 190, h: 8 }, { x: 280, y: 223, w: 190, h: 8 },
+        { x: 462, y: 12, w: 8, h: 80 }, { x: 462, y: 268, w: 8, h: 80 }
+      )
+      doors.push(
+        { x: 350, y: 129, w: 46, h: 8, open: false, vert: false },
+        { x: 350, y: 223, w: 46, h: 8, open: false, vert: false }
+      )
+      props.push(
+        { x: 320, y: 45, w: 45, h: 22, type: 'sofa' },
+        { x: 375, y: 285, w: 42, h: 24, type: 'table' },
+        { x: 520, y: 155, w: 40, h: 50, type: 'carpet' },
+        { x: 585, y: 75, w: 48, h: 24, type: 'table' }
+      )
+      spawns = [
+        { x: 225, y: 180, patrol: false }, { x: 365, y: 70, patrol: true },
+        { x: 340, y: 280, patrol: false }, { x: 525, y: 115, patrol: true },
+        { x: 525, y: 245, patrol: true }, { x: 615, y: 180, patrol: false }
+      ]
+    } else if (style === 1) {
+      walls.push(
+        { x: 145, y: 135, w: 390, h: 8 }, { x: 145, y: 217, w: 390, h: 8 },
+        { x: 320, y: 12, w: 8, h: 123 }, { x: 480, y: 12, w: 8, h: 123 },
+        { x: 320, y: 225, w: 8, h: 123 }, { x: 480, y: 225, w: 8, h: 123 }
+      )
+      doors.push(
+        { x: 220, y: 135, w: 44, h: 8, open: false, vert: false },
+        { x: 385, y: 135, w: 44, h: 8, open: false, vert: false },
+        { x: 220, y: 217, w: 44, h: 8, open: false, vert: false },
+        { x: 385, y: 217, w: 44, h: 8, open: false, vert: false }
+      )
+      props.push(
+        { x: 185, y: 45, w: 40, h: 22, type: 'table' },
+        { x: 365, y: 45, w: 40, h: 22, type: 'sofa' },
+        { x: 365, y: 290, w: 40, h: 22, type: 'table' }
+      )
+      spawns = [
+        { x: 245, y: 70, patrol: false }, { x: 405, y: 70, patrol: true },
+        { x: 245, y: 285, patrol: true }, { x: 405, y: 285, patrol: false },
+        { x: 590, y: 180, patrol: true }, { x: 590, y: 80, patrol: false }
+      ]
+    } else if (style === 2) {
+      walls.push(
+        { x: 255, y: 75, w: 24, h: 24 }, { x: 255, y: 260, w: 24, h: 24 },
+        { x: 395, y: 75, w: 24, h: 24 }, { x: 395, y: 260, w: 24, h: 24 },
+        { x: 500, y: 12, w: 8, h: 135 }, { x: 500, y: 213, w: 8, h: 135 }
+      )
+      doors.push(
+        { x: 500, y: 147, w: 8, h: 66, open: false, vert: true }
+      )
+      props.push(
+        { x: 300, y: 140, w: 75, h: 80, type: 'carpet' },
+        { x: 565, y: 65, w: 55, h: 24, type: 'sofa' }
+      )
+      spawns = [
+        { x: 335, y: 110, patrol: true }, { x: 335, y: 250, patrol: true },
+        { x: 455, y: 180, patrol: false }, { x: 580, y: 120, patrol: false },
+        { x: 580, y: 240, patrol: false }, { x: 625, y: 180, patrol: true }
+      ]
+    } else if (style === 3) {
+      walls.push(
+        { x: 245, y: 95, w: 280, h: 170 },
+        { x: 380, y: 12, w: 8, h: 33 }, { x: 380, y: 315, w: 8, h: 33 }
+      )
+      doors.push(
+        { x: 380, y: 45, w: 8, h: 50, open: false, vert: true },
+        { x: 380, y: 265, w: 8, h: 50, open: false, vert: true }
+      )
+      spawns = [
+        { x: 300, y: 50, patrol: true }, { x: 470, y: 50, patrol: true },
+        { x: 595, y: 180, patrol: false }, { x: 470, y: 310, patrol: true },
+        { x: 300, y: 310, patrol: true }, { x: 595, y: 80, patrol: false }
+      ]
+    } else {
+      walls.push(
+        { x: 285, y: 12, w: 8, h: 225 },
+        { x: 425, y: 123, w: 8, h: 225 },
+        { x: 555, y: 12, w: 8, h: 225 }
+      )
+      doors.push(
+        { x: 285, y: 237, w: 8, h: 111, open: false, vert: true },
+        { x: 425, y: 12, w: 8, h: 111, open: false, vert: true },
+        { x: 555, y: 237, w: 8, h: 111, open: false, vert: true }
+      )
+      spawns = [
+        { x: 220, y: 270, patrol: true }, { x: 355, y: 80, patrol: false },
+        { x: 355, y: 270, patrol: true }, { x: 490, y: 80, patrol: false },
+        { x: 490, y: 270, patrol: true }, { x: 615, y: 180, patrol: true }
+      ]
+    }
+
+    const count = Math.min(3 + Math.floor(idx / 5), spawns.length)
+    const enemies = []
+    const weaponsPool = act === 0 ? ['bat', 'gun'] : (act === 1 ? ['bat', 'gun', 'shotgun'] : ['gun', 'shotgun', 'bat'])
+
+    for (let i = 0; i < count; i++) {
+      const sp = spawns[(i + idx) % spawns.length]
+      enemies.push({x: sp.x, y: sp.y, r: 8,
+angle: (i % 2 === 0) ? Math.PI : 0,
+state: 'alive',
+alerted: false,
+alertTarget: null,
+patrol: sp.patrol,
+patrolDir: (i % 2 === 0) ? 1 : -1,
+weapon: weaponsPool[(idx + i) % weaponsPool.length],
+stunTimer: 0,
+shootCd: 26 + (i * 8),
+walkPhase: i
+})
+}
+return { W, H, walls, doors, props, enemies, items: [], startPos }
+},
+prepareLevel(idx, keepState = false) {
+this.levelIdx = idx
+const data = this.buildLevelData(idx)
+this.mapW = data.W
+this.mapH = data.H
+this.walls = data.walls
+this.doors = data.doors
+this.props = data.props
+this.enemies = data.enemies
+this.items = data.items
+this.bullets = []
+this.blood = []
+this.casings = []
+this.particles = []
+this.lockedEnemy = null
+this.lockedVisible = false
+this.combo = 1
+this.maxCombo = 1
+this.comboTimer = 0
+if (!keepState) this.state = 'play'
+this.player = {
+x: data.startPos.x, y: data.startPos.y, r: 8, angle: 0,
+speed: 3.1,
+weapon: 'fist',
+ammo: 0, cd: 0, swingAnim: 0, walkPhase: 0
+}
+this.updateCamera(true)
+},
+updateCamera(instant = false) {
+const p = this.player
+if (this.state === 'mask_select') {
+this.cam.x = -125
+this.cam.y = 75
+return
+}
+const lookAheadX = Math.cos(p.angle) * 35
+const lookAheadY = Math.sin(p.angle) * 20
+let targetX = p.x + lookAheadX - 260
+let targetY = p.y + lookAheadY - 106
+targetX = Math.max(-110, Math.min(this.mapW - 410, targetX))
+targetY = Math.max(-15, Math.min(this.mapH - 197, targetY))
+if (instant) {
+this.cam.x = targetX
+this.cam.y = targetY
+} else {
+this.cam.x += (targetX - this.cam.x) * 0.16
+this.cam.y += (targetY - this.cam.y) * 0.16
+}
+},
+triggerGunshotNoise(x, y) {
+for (let en of this.enemies) {
+if (en.state !== 'alive') continue
+if (Math.hypot(en.x - x, en.y - y) < 260) {
+en.alerted = true
+en.alertTarget = { x, y }
+}
+}
+},
+mapTouch(t) {
+const rawX = t.clientX !== undefined ? t.clientX : t.offsetX
+const rawY = t.clientY !== undefined ? t.clientY : t.offsetY
+return { x: rawY, y: 212 - rawX }
+},
+onTouchStart(e) {
+for (let i = 0; i < e.changedTouches.length; i++) {
+const t = e.changedTouches[i]
+const pt = this.mapTouch(t)
+if (this.state === 'main_menu') {
+if (pt.x >= 145 && pt.x <= 375) {
+if (pt.y >= 72 && pt.y <= 101) {
+this.resetConfirm = false
+this.state = 'mask_select'
+this.prepareLevel(this.levelIdx, true)
+this.vibe('short')
+} else if (pt.y >= 106 && pt.y <= 134) {
+this.resetConfirm = false
+this.levelIdx = (this.levelIdx + 1) % (this.maxUnlocked + 1)
+this.vibe('short')
+} else if (pt.y >= 139 && pt.y <= 167) {
+this.resetConfirm = false
+this.state = 'about'
+this.vibe('short')
+} else if (pt.y >= 172 && pt.y <= 198) {
+if (!this.resetConfirm) {
+this.resetConfirm = true
+this.vibe('short')
+} else {
+this.maxUnlocked = 0
+this.levelIdx = 0
+this.bestScore = 0
+this.resetConfirm = false
+this.saveProgress()
+this.vibe('long')
+}
+}
+}
+return
+}
+if (this.state === 'about') {
+this.state = 'main_menu'
+this.vibe('short')
+return
+}
+if (this.state === 'mask_select') {
+if (pt.x < 90 && pt.y < 36) {
+this.state = 'main_menu'
+this.vibe('short')
+} else if (pt.x >= 95 && pt.x <= 195) {
+if (pt.y < 106) this.maskIdx = (this.maskIdx + 2) % 3
+else this.maskIdx = (this.maskIdx + 1) % 3
+this.prepareLevel(this.levelIdx, true)
+this.vibe('short')
+} else if (pt.y < 36 && pt.x > 360) {
+this.levelIdx = (this.levelIdx + 1) % (this.maxUnlocked + 1)
+this.prepareLevel(this.levelIdx, true)
+this.vibe('short')
+} else {
+this.score = 0
+this.prepareLevel(this.levelIdx, false)
+this.vibe('short')
+}
+return
+}
+if (this.state === 'pause') {
+if (pt.x >= 165 && pt.x <= 355) {
+if (pt.y >= 62 && pt.y <= 92) {
+this.state = 'play'
+this.vibe('short')
+} else if (pt.y >= 98 && pt.y <= 128) {
+this.prepareLevel(this.levelIdx, false)
+this.vibe('short')
+} else if (pt.y >= 134 && pt.y <= 164) {
+this.state = 'mask_select'
+this.prepareLevel(this.levelIdx, true)
+this.vibe('short')
+} else if (pt.y >= 170 && pt.y <= 198) {
+this.state = 'main_menu'
+this.vibe('short')
+}
+}
+return
+}
+if (this.state === 'dead') { this.prepareLevel(this.levelIdx, false); return }
+if (this.state === 'clear') { this.prepareLevel(this.levelIdx + 1, false); return }
+if (this.state === 'allclear') {
+this.state = 'main_menu'
+return
+}
+if (pt.x >= 105 && pt.x <= 145 && pt.y <= 34) {
+this.stickId = null
+this.moveVec = { x: 0, y: 0 }
+this.state = 'pause'
+this.vibe('short')
+return
+}
+if (pt.x < 140 && this.stickId === null) {
+this.stickId = t.identifier
+this.stickPos = { x: pt.x, y: pt.y }
+this.updateStick(pt)
+} else if (pt.x > 395) {
+if (pt.y < 106) this.actionR()
+else this.actionL()
+}
+}
+},
+onTouchMove(e) {
+if (this.stickId === null || this.state !== 'play') return
+for (let i = 0; i < e.changedTouches.length; i++) {
+const t = e.changedTouches[i]
+if (t.identifier === this.stickId) this.updateStick(this.mapTouch(t))
+}
+},
+onTouchEnd(e) {
+for (let i = 0; i < e.changedTouches.length; i++) {
+if (e.changedTouches[i].identifier === this.stickId) {
+this.stickId = null
+this.stickPos = { x: this.stickBase.x, y: this.stickBase.y }
+this.moveVec = { x: 0, y: 0 }
+}
+}
+},
+updateStick(pt) {
+const dx = pt.x - this.stickBase.x
+const dy = pt.y - this.stickBase.y
+const dist = Math.hypot(dx, dy)
+if (dist > 4) {
+const c = Math.min(dist, 34)
+const nx = dx / dist, ny = dy / dist
+this.stickPos = { x: this.stickBase.x + nx * c, y: this.stickBase.y + ny * c }
+this.moveVec = { x: nx, y: ny }
+if (!this.lockedEnemy) {
+this.player.angle = Math.atan2(ny, nx)
+}
+} else {
+this.stickPos = { x: pt.x, y: pt.y }
+this.moveVec = { x: 0, y: 0 }
+}
+},
+hasLineOfSight(x1, y1, x2, y2) {
+const dist = Math.hypot(x2 - x1, y2 - y1)
+const steps = Math.ceil(dist / 6)
+for (let i = 1; i < steps; i++) {
+const t = i / steps
+const cx = x1 + (x2 - x1) * t
+const cy = y1 + (y2 - y1) * t
+if (this.hitsWall(cx, cy, 2, true, false)) return false
+}
+return true
+},
+updateAutoLock() {
+const p = this.player
+let best = null
+let bestScore = 9999
+let bestVisible = false
+for (let en of this.enemies) {
+if (en.state === 'dead') continue
+const d = Math.hypot(en.x - p.x, en.y - p.y)
+if (d > 290) continue
+const vis = this.hasLineOfSight(p.x, p.y, en.x, en.y)
+let score = d
+if (!vis) score += 75
+if (en.state === 'down') score += 120
+if (score < bestScore) {
+bestScore = score
+best = en
+bestVisible = vis
+}
+}
+this.lockedEnemy = best
+this.lockedVisible = bestVisible
+if (best) {
+p.angle = Math.atan2(best.y - p.y, best.x - p.x)
+} else if (Math.hypot(this.moveVec.x, this.moveVec.y) > 0.1) {
+p.angle = Math.atan2(this.moveVec.y, this.moveVec.x)
+}
+},
+addKillScore(base, x, y) {
+this.score += Math.round(base * this.combo)
+if (this.combo > this.maxCombo) this.maxCombo = this.combo
+this.combo++
+this.comboTimer = 115
+this.shake = 5
+this.spawnBlood(x, y, 9)
+this.spawnSparks(x, y, '#ff2a85', 8)
+},
+actionR() {
+const p = this.player
+if (p.cd > 0) return
+for (let en of this.enemies) {
+if (en.state === 'down' && Math.hypot(en.x - p.x, en.y - p.y) < 26) {
+en.state = 'dead'
+this.addKillScore(400, en.x, en.y)
+p.cd = 10
+p.swingAnim = 6
+this.vibe('short')
+return
+}
+}
+if ((p.weapon === 'gun' || p.weapon === 'shotgun') && p.ammo > 0) {
+p.ammo--
+const aim = this.lockedEnemy
+? Math.atan2(this.lockedEnemy.y - p.y, this.lockedEnemy.x - p.x)
+: p.angle
+p.angle = aim
+this.shake = 3
+this.triggerGunshotNoise(p.x, p.y)
+this.spawnCasing(p.x, p.y, aim)
+this.spawnSparks(p.x + Math.cos(aim) * 12, p.y + Math.sin(aim) * 12, '#fff200', 4)
+if (p.weapon === 'shotgun') {
+p.cd = 16
+const spreads = [-0.18, 0, 0.18]
+for (let spread of spreads) {
+this.bullets.push({
+x: p.x + Math.cos(aim + spread) * 12,
+y: p.y + Math.sin(aim + spread) * 12,
+vx: Math.cos(aim + spread) * 9.5,
+vy: Math.sin(aim + spread) * 9.5,
+fromPlayer: true
+})
+}
+} else {
+p.cd = 8
+this.bullets.push({
+x: p.x + Math.cos(aim) * 12,
+y: p.y + Math.sin(aim) * 12,
+vx: Math.cos(aim) * 10.5,
+vy: Math.sin(aim) * 10.5,
+fromPlayer: true
+})
+}
+this.vibe('short')
+return
+}
+p.cd = 10
+p.swingAnim = 6
+this.vibe('short')
+const isTony = this.maskIdx === 1
+const isDonJuan = this.maskIdx === 2
+const reach = p.weapon === 'bat' ? 28 : 22
+for (let en of this.enemies) {
+if (en.state !== 'alive') continue
+if (Math.hypot(en.x - p.x, en.y - p.y) <= reach) {
+const ang = Math.atan2(en.y - p.y, en.x - p.x)
+const diff = Math.abs(Math.atan2(Math.sin(ang - p.angle), Math.cos(ang - p.angle)))
+if (diff < 1.2) {
+if (p.weapon === 'bat' || isTony || isDonJuan) {
+en.state = 'dead'
+this.addKillScore(300, en.x, en.y)
+} else {
+en.state = 'down'
+en.stunTimer = 130
+this.spawnSparks(en.x, en.y, '#ff9900', 6)
+}
+this.dropEnemyWeapon(en)
+}
+}
+}
+},
+actionL() {
+if (this.maskIdx === 1) return
+const p = this.player
+if (p.weapon !== 'fist') {
+const aim = this.lockedEnemy
+? Math.atan2(this.lockedEnemy.y - p.y, this.lockedEnemy.x - p.x)
+: p.angle
+this.items.push({
+x: p.x + Math.cos(aim) * 12,
+y: p.y + Math.sin(aim) * 12,
+type: p.weapon, ammo: p.ammo,
+vx: Math.cos(aim) * 9.5, vy: Math.sin(aim) * 9.5
+})
+p.weapon = 'fist'
+p.ammo = 0
+this.vibe('short')
+return
+}
+for (let i = 0; i < this.items.length; i++) {
+const it = this.items[i]
+if (Math.hypot(it.x - p.x, it.y - p.y) < 28 && Math.hypot(it.vx, it.vy) < 1) {
+p.weapon = it.type
+p.ammo = it.ammo
+this.items.splice(i, 1)
+this.vibe('short')
+return
+}
+}
+},
+dropEnemyWeapon(en) {
+if (!en.weapon || this.maskIdx === 1) return
+this.items.push({
+x: en.x, y: en.y, type: en.weapon,
+ammo: en.weapon === 'shotgun' ? 4 : (en.weapon === 'gun' ? 6 : 0),
+vx: 0, vy: 0
+})
+en.weapon = null
+},
+hitsWall(x, y, r, checkClosedDoors = false, checkProps = true) {
+if (x + r > 24 && x - r < 72 && y + r > 125 && y - r < 235) return true
+for (let w of this.walls) {
+if (x + r > w.x && x - r < w.x + w.w && y + r > w.y && y - r < w.y + w.h) return true
+}
+if (checkClosedDoors) {
+for (let d of this.doors) {
+if (!d.open && x + r > d.x && x - r < d.x + d.w && y + r > d.y && y - r < d.y + d.h) return true
+}
+}
+if (checkProps) {
+for (let pr of this.props) {
+if (pr.type === 'carpet') continue
+if (x + r > pr.x && x - r < pr.x + pr.w && y + r > pr.y && y - r < pr.y + pr.h) return true
+}
+}
+return false
+},
+checkDoorBash(p, isPlayer = true) {
+for (let d of this.doors) {
+if (d.open) continue
+if (p.x + p.r + 3 > d.x && p.x - p.r - 3 < d.x + d.w &&
+p.y + p.r + 3 > d.y && p.y - p.r - 3 < d.y + d.h) {
+d.open = true
+this.shake = 4
+this.vibe('short')
+this.spawnSparks(d.x + d.w / 2, d.y + d.h / 2, '#00f0ff', 7)
+for (let en of this.enemies) {
+if (en.state === 'alive' && Math.hypot(en.x - (d.x + d.w / 2), en.y - (d.y + d.h / 2)) < 38) {
+if (isPlayer && this.maskIdx === 2) {
+en.state = 'dead'
+this.addKillScore(350, en.x, en.y)
+} else {
+en.state = 'down'
+en.stunTimer = 140
+}
+this.dropEnemyWeapon(en)
+}
+}
+}
+}
+},
+loop() {
+this.tick++
+if (this.state !== 'play') {
+if (this.state === 'mask_select') this.updateCamera(true)
+this.draw()
+return
+}
+const p = this.player
+if (p.cd > 0) p.cd--
+if (p.swingAnim > 0) p.swingAnim--
+if (this.shake > 0) this.shake--
+if (this.comboTimer > 0) {
+this.comboTimer--
+if (this.comboTimer === 0) this.combo = 1
+}
+for (let i = this.particles.length - 1; i >= 0; i--) {
+const pt = this.particles[i]
+pt.x += pt.vx; pt.y += pt.vy; pt.life--
+if (pt.life <= 0) this.particles.splice(i, 1)
+}
+const moving = Math.hypot(this.moveVec.x, this.moveVec.y) > 0.1
+if (moving) p.walkPhase += 0.35
+const nx = p.x + this.moveVec.x * p.speed
+const ny = p.y + this.moveVec.y * p.speed
+if (!this.hitsWall(nx, p.y, p.r, false, true)) p.x = nx
+if (!this.hitsWall(p.x, ny, p.r, false, true)) p.y = ny
+this.checkDoorBash(p, true)
+this.updateAutoLock()
+this.updateCamera(false)
+for (let it of this.items) {
+if (Math.hypot(it.vx, it.vy) > 0.3) {
+it.x += it.vx; it.y += it.vy; it.vx *= 0.88; it.vy *= 0.88
+if (this.hitsWall(it.x, it.y, 4, true, false)) { it.vx = 0; it.vy = 0 }
+for (let en of this.enemies) {
+if (en.state === 'alive' && Math.hypot(en.x - it.x, en.y - it.y) < 15) {
+if (this.maskIdx === 2) {
+en.state = 'dead'
+this.addKillScore(350, en.x, en.y)
+} else {
+en.state = 'down'
+en.stunTimer = 140
+this.spawnSparks(en.x, en.y, '#ff9900', 5)
+}
+it.vx = 0; it.vy = 0
+this.dropEnemyWeapon(en)
+this.vibe('short')
+}
+}
+}
+}
+for (let i = this.bullets.length - 1; i >= 0; i--) {
+const b = this.bullets[i]
+b.x += b.vx; b.y += b.vy
+if (this.hitsWall(b.x, b.y, 2, true, false)) {
+this.spawnSparks(b.x, b.y, '#fff200', 3)
+this.bullets.splice(i, 1)
+continue
+}
+if (b.fromPlayer) {
+for (let en of this.enemies) {
+if (en.state === 'alive' && Math.hypot(en.x - b.x, en.y - b.y) < 11) {
+en.state = 'dead'
+this.addKillScore(300, en.x, en.y)
+this.dropEnemyWeapon(en)
+this.bullets.splice(i, 1)
+break
+}
+}
+} else if (Math.hypot(p.x - b.x, p.y - b.y) < p.r) {
+this.spawnBlood(p.x, p.y, 12)
+this.state = 'dead'
+this.vibe('long')
+return
+}
+}
+let alive = 0
+for (let en of this.enemies) {
+if (en.state === 'dead') continue
+alive++
+if (en.state === 'down') { if (--en.stunTimer <= 0) en.state = 'alive'; continue }
+const d = Math.hypot(p.x - en.x, p.y - en.y)
+const seesPlayer = d < 175 && this.hasLineOfSight(en.x, en.y, p.x, p.y)
+if (seesPlayer) {
+en.alerted = true
+en.alertTarget = { x: p.x, y: p.y }
+en.angle = Math.atan2(p.y - en.y, p.x - en.x)
+if (en.weapon === 'gun' || en.weapon === 'shotgun') {
+if (--en.shootCd <= 0) {
+en.shootCd = en.weapon === 'shotgun' ? 62 : 44
+this.spawnCasing(en.x, en.y, en.angle)
+const spreads = en.weapon === 'shotgun' ? [-0.15, 0, 0.15] : [0]
+for (let sp of spreads) {
+this.bullets.push({
+x: en.x + Math.cos(en.angle + sp) * 10,
+y: en.y + Math.sin(en.angle + sp) * 10,
+vx: Math.cos(en.angle + sp) * 6.2,
+vy: Math.sin(en.angle + sp) * 6.2,
+fromPlayer: false
+})
+}
+}
+} else if (d > 14) {
+en.walkPhase += 0.25
+const ex = en.x + Math.cos(en.angle) * 2.1
+const ey = en.y + Math.sin(en.angle) * 2.1
+if (!this.hitsWall(ex, en.y, en.r, true, true)) en.x = ex
+if (!this.hitsWall(en.x, ey, en.r, true, true)) en.y = ey
+} else {
+this.spawnBlood(p.x, p.y, 12)
+this.state = 'dead'
+this.vibe('long')
+return
+}
+} else if (en.alerted && en.alertTarget) {
+const ad = Math.hypot(en.alertTarget.x - en.x, en.alertTarget.y - en.y)
+if (ad > 16) {
+en.angle = Math.atan2(en.alertTarget.y - en.y, en.alertTarget.x - en.x)
+en.walkPhase += 0.2
+const ex = en.x + Math.cos(en.angle) * 1.7
+const ey = en.y + Math.sin(en.angle) * 1.7
+if (!this.hitsWall(ex, en.y, en.r, false, true)) en.x = ex
+else en.alerted = false
+if (!this.hitsWall(en.x, ey, en.r, false, true)) en.y = ey
+this.checkDoorBash(en, false)
+} else {
+en.alerted = false
+}
+} else if (en.patrol) {
+en.walkPhase += 0.15
+const px = en.x + Math.cos(en.angle) * 0.9
+const py = en.y + Math.sin(en.angle) * 0.9
+if (!this.hitsWall(px, py, en.r + 2, true, true)) {
+en.x = px; en.y = py
+} else {
+en.angle += Math.PI / 2 * en.patrolDir
+}
+}
+}
+if (alive === 0) {
+this.clearGrade = this.maxCombo >= 4 ? 'A+' : (this.maxCombo >= 2 ? 'A' : 'B')
+if (this.levelIdx + 1 >= 30) {
+this.state = 'allclear'
+this.saveProgress()
+} else {
+this.state = 'clear'
+if (this.levelIdx + 1 > this.maxUnlocked) {
+this.maxUnlocked = this.levelIdx + 1
+}
+this.saveProgress()
+}
+this.vibe('short')
+}
+this.draw()
+},
+drawPalm(ctx, x, y, scale, flip) {
+ctx.save()
+ctx.translate(x, y)
+ctx.scale(flip ? -scale : scale, scale)
+ctx.fillStyle = '#0d0216'
+ctx.beginPath()
+ctx.moveTo(-4, 0)
+ctx.quadraticCurveTo(6, -45, 16, -85)
+ctx.lineTo(22, -85)
+ctx.quadraticCurveTo(12, -45, 4, 0)
+ctx.closePath()
+ctx.fill()
+const angles = [-2.6, -2.0, -1.2, -0.4, 0.3]
+for (let a of angles) {
+ctx.save()
+ctx.translate(19, -85)
+ctx.rotate(a)
+ctx.beginPath()
+ctx.moveTo(0, 0)
+ctx.quadraticCurveTo(22, -10, 44, 6)
+ctx.quadraticCurveTo(22, -2, 0, 3)
+ctx.closePath()
+ctx.fill()
+ctx.restore()
+}
+ctx.restore()
+},
+drawSunsetBackground(ctx) {
+const sky = ctx.createLinearGradient(0, 0, 0, 145)
+sky.addColorStop(0, '#140326')
+sky.addColorStop(0.55, '#6a0572')
+sky.addColorStop(1, '#ff5400')
+ctx.fillStyle = sky
+ctx.fillRect(0, 0, 520, 145)
+const sunGrad = ctx.createLinearGradient(0, 45, 0, 145)
+sunGrad.addColorStop(0, '#ffd60a')
+sunGrad.addColorStop(1, '#ff2a85')
+ctx.fillStyle = sunGrad
+ctx.beginPath()
+ctx.arc(260, 125, 58, Math.PI, 0)
+ctx.fill()
+ctx.fillStyle = '#6a0572'
+ctx.fillRect(195, 102, 130, 3)
+ctx.fillRect(195, 110, 130, 4)
+ctx.fillRect(195, 119, 130, 5)
+ctx.fillStyle = '#120422'
+ctx.fillRect(0, 132, 520, 80)
+ctx.strokeStyle = 'rgba(255, 42, 133, 0.45)'
+ctx.lineWidth = 1.2
+ctx.beginPath(); ctx.moveTo(0, 132); ctx.lineTo(520, 132); ctx.stroke()
+const gridOffset = (this.tick * 0.8) % 16
+for (let gy = 132 + gridOffset; gy < 212; gy += 16) {
+ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(520, gy); ctx.stroke()
+}
+for (let gx = -120; gx <= 640; gx += 45) {
+ctx.beginPath(); ctx.moveTo(260 + (gx - 260) * 0.35, 132); ctx.lineTo(gx, 212); ctx.stroke()
+}
+this.drawPalm(ctx, 42, 142, 1.15, false)
+this.drawPalm(ctx, 478, 142, 1.15, true)
+},
+drawMainMenu(ctx) {
+this.drawSunsetBackground(ctx)
+const tilt = Math.sin(this.tick * 0.08) * 0.03
+ctx.save()
+ctx.translate(260, 40)
+ctx.rotate(tilt)
+ctx.font = 'bold 26px sans-serif'
+ctx.textAlign = 'center'
+ctx.lineWidth = 5
+ctx.strokeStyle = '#0b0410'
+ctx.strokeText('HOTLINE MIAMI', 0, 0)
+ctx.fillStyle = '#ff2a85'
+ctx.fillText('HOTLINE MIAMI', 2, 2)
+ctx.fillStyle = '#48cae4'
+ctx.fillText('HOTLINE MIAMI', 0, 0)
+ctx.font = 'bold 10px sans-serif'
+ctx.fillStyle = '#ffd60a'
+ctx.fillText('BAND 11 EDITION  •  BEST: ' + this.bestScore, 0, 15)
+ctx.restore()
+ctx.textAlign = 'left'
+const drawBtn = (y, h, label, borderCol, textCol, bgCol) => {
+ctx.fillStyle = bgCol
+ctx.fillRect(145, y, 230, h)
+ctx.strokeStyle = borderCol
+ctx.lineWidth = 1.8
+ctx.strokeRect(145, y, 230, h)
+ctx.fillStyle = textCol
+ctx.font = 'bold 12px sans-serif'
+ctx.textAlign = 'center'
+ctx.fillText(label, 260, y + h / 2 + 4)
+ctx.textAlign = 'left'
+}
+drawBtn(72, 29, '▶  START GAME', '#00ffaa', '#000000', '#00ffaa')
+drawBtn(106, 28, 'STAGE:  ' + (this.levelIdx + 1) + ' / 30  (OPEN: ' + (this.maxUnlocked + 1) + ')', '#48cae4', '#ffffff', 'rgba(12, 4, 24, 0.88)')
+drawBtn(139, 28, 'ℹ  ABOUT / DEVELOPER', '#ffd60a', '#ffd60a', 'rgba(12, 4, 24, 0.88)')
+drawBtn(172, 26, this.resetConfirm ? 'TAP AGAIN TO CONFIRM!' : 'RESET PROGRESS', '#ff2a85', this.resetConfirm ? '#ffd60a' : '#ff2a85', 'rgba(12, 4, 24, 0.88)')
+},
+drawAboutScreen(ctx) {
+this.drawSunsetBackground(ctx)
+ctx.fillStyle = 'rgba(12, 3, 24, 0.92)'
+ctx.fillRect(75, 14, 370, 184)
+ctx.strokeStyle = '#ff2a85'
+ctx.lineWidth = 2.5
+ctx.strokeRect(75, 14, 370, 184)
+ctx.strokeStyle = '#48cae4'
+ctx.lineWidth = 1
+ctx.strokeRect(80, 19, 360, 174)
+ctx.textAlign = 'center'
+ctx.fillStyle = '#48cae4'
+ctx.font = 'bold 16px sans-serif'
+ctx.fillText('HOTLINE MIAMI  •  BAND 11', 260, 42)
+ctx.fillStyle = 'rgba(255, 42, 133, 0.18)'
+ctx.fillRect(105, 52, 310, 44)
+ctx.strokeStyle = '#ffd60a'
+ctx.lineWidth = 1.5
+ctx.strokeRect(105, 52, 310, 44)
+ctx.fillStyle = '#ffd60a'
+ctx.font = 'bold 10px sans-serif'
+ctx.fillText('DEVELOPER / РАЗРАБОТЧИК:', 260, 68)
+ctx.fillStyle = '#ffffff'
+ctx.font = 'bold 17px sans-serif'
+ctx.fillText('АЛЕКСАНДР СОЛДАТОВ', 260, 88)
+ctx.fillStyle = '#e0fbfc'
+ctx.font = '11px sans-serif'
+ctx.fillText('VelaOS Edition (212x520) • 30 Stages • 3 Masks', 260, 116)
+ctx.fillStyle = '#adb5bd'
+ctx.font = '10px sans-serif'
+ctx.fillText('LEFT STICK: Move  |  R: Attack / Shoot / Finish', 260, 134)
+ctx.fillText('L: Throw / Pick Up Weapon  |  Auto-Lock Enabled', 260, 149)
+ctx.fillStyle = '#00ffaa'
+ctx.font = 'bold 11px sans-serif'
+ctx.fillText('[ TAP ANYWHERE TO RETURN ]', 260, 180)
+ctx.textAlign = 'left'
+},
+drawDeLorean(ctx, x, y) {
+ctx.save()
+ctx.translate(x, y)
+ctx.fillStyle = 'rgba(0, 0, 0, 0.55)'
+ctx.fillRect(-26, -56, 52, 114)
+ctx.fillStyle = '#adb5bd'
+ctx.fillRect(-23, -53, 46, 106)
+ctx.strokeStyle = '#111111'
+ctx.lineWidth = 2
+ctx.strokeRect(-23, -53, 46, 106)
+ctx.fillStyle = '#6c757d'
+ctx.fillRect(-19, -46, 38, 22)
+ctx.fillStyle = '#212529'
+for (let ly = 26; ly <= 44; ly += 5) {
+ctx.fillRect(-17, ly, 34, 2.5)
+}
+ctx.fillStyle = '#48cae4'
+ctx.fillRect(-17, -20, 34, 14)
+ctx.fillRect(-21, -2, 6, 22)
+ctx.fillRect(15, -2, 6, 22)
+ctx.fillStyle = '#ced4da'
+ctx.fillRect(-14, -4, 28, 26)
+ctx.fillStyle = '#ffffff'
+ctx.fillRect(-19, -53, 8, 3)
+ctx.fillRect(11, -53, 8, 3)
+ctx.fillStyle = '#e61938'
+ctx.fillRect(-20, 50, 12, 3)
+ctx.fillRect(8, 50, 12, 3)
+ctx.restore()
+},
+drawCharacter(ctx, x, y, angle, coatColor, headColor, weapon, walkPhase, swingAnim) {
+ctx.save()
+ctx.translate(x, y)
+ctx.rotate(angle)
+const stride = Math.sin(walkPhase) * 3.5
+ctx.fillStyle = '#1d3557'
+ctx.fillRect(-3 + stride, -5, 5, 3)
+ctx.fillRect(-3 - stride, 2, 5, 3)
+if (weapon === 'bat') {
+ctx.save()
+if (swingAnim > 0) ctx.rotate((swingAnim - 3) * 0.45)
+ctx.fillStyle = '#e09f3e'
+ctx.fillRect(2, 4, 15, 3)
+ctx.restore()
+} else if (weapon === 'gun') {
+ctx.fillStyle = '#2b2d42'
+ctx.fillRect(4, 2, 10, 3)
+} else if (weapon === 'shotgun') {
+ctx.fillStyle = '#5c4033'
+ctx.fillRect(2, 2, 15, 3.5)
+ctx.fillStyle = '#8d99ae'
+ctx.fillRect(10, 2, 7, 3)
+}
+ctx.fillStyle = coatColor
+ctx.beginPath()
+ctx.ellipse(0, 0, 5.5, 8.5, 0, 0, Math.PI * 2)
+ctx.fill()
+ctx.strokeStyle = '#111111'
+ctx.lineWidth = 1
+ctx.stroke()
+ctx.fillStyle = headColor
+ctx.beginPath()
+ctx.arc(1.5, 0, 4.8, 0, Math.PI * 2)
+ctx.fill()
+if (headColor === '#ffd60a') {
+ctx.fillStyle = '#ff8500'
+ctx.fillRect(5.5, -1.5, 3.5, 3)
+}
+ctx.restore()
+},
+drawPixelMask(ctx, maskIndex, centerX, centerY, pixelSize) {
+const sprite = MASK_SPRITES[maskIndex]
+const rows = sprite.length
+const cols = sprite[0].length
+const ox = centerX - (cols * pixelSize) / 2
+const oy = centerY - (rows * pixelSize) / 2
+for (let r = 0; r < rows; r++) {
+const row = sprite[r]
+for (let c = 0; c < cols; c++) {
+const ch = row[c]
+if (ch !== '.' && PAL[ch]) {
+ctx.fillStyle = PAL[ch]
+ctx.fillRect(ox + c * pixelSize, oy + r * pixelSize, pixelSize + 0.4, pixelSize + 0.4)
+}
+}
+}
+},
+drawMaskOverlay(ctx) {
+const masks = this.getMasks()
+const m = masks[this.maskIdx]
+const prevIdx = (this.maskIdx + 2) % 3
+const nextIdx = (this.maskIdx + 1) % 3
+ctx.fillStyle = 'rgba(0, 0, 0, 0.7)'
+ctx.fillRect(8, 8, 76, 22)
+ctx.strokeStyle = '#ff2a85'
+ctx.lineWidth = 1
+ctx.strokeRect(8, 8, 76, 22)
+ctx.fillStyle = '#ff2a85'
+ctx.font = 'bold 11px sans-serif'
+ctx.fillText('◀ MENU', 18, 23)
+const grad = ctx.createLinearGradient(0, 0, 0, 212)
+grad.addColorStop(0, '#d95d00')
+grad.addColorStop(0.5, '#d62828')
+grad.addColorStop(1, '#9b0050')
+ctx.fillStyle = grad
+ctx.fillRect(102, 0, 70, 212)
+ctx.strokeStyle = '#120814'
+ctx.lineWidth = 2.5
+ctx.strokeRect(102, -2, 70, 216)
+const bob = Math.sin(this.tick * 0.14) * 2
+this.drawPixelMask(ctx, prevIdx, 137, 24, 2.7)
+this.drawPixelMask(ctx, this.maskIdx, 137 + bob, 106, 4.1)
+this.drawPixelMask(ctx, nextIdx, 137, 188, 2.7)
+const tx = 186
+const ty = 104
+ctx.font = 'bold 26px sans-serif'
+ctx.lineWidth = 5
+ctx.strokeStyle = '#0b090a'
+ctx.strokeText(m.id, tx, ty)
+ctx.fillStyle = '#48cae4'
+ctx.fillText(m.id, tx, ty)
+ctx.fillStyle = '#ffffff'
+ctx.fillText(m.id, tx, ty - 1.5)
+ctx.font = 'bold 11px sans-serif'
+ctx.lineWidth = 3
+ctx.strokeStyle = '#0b090a'
+ctx.strokeText(m.perk, tx + 2, ty + 16)
+ctx.fillStyle = '#ffffff'
+ctx.fillText(m.perk, tx + 2, ty + 16)
+ctx.fillStyle = 'rgba(0, 0, 0, 0.65)'
+ctx.fillRect(365, 8, 140, 22)
+ctx.strokeStyle = '#48cae4'
+ctx.lineWidth = 1
+ctx.strokeRect(365, 8, 140, 22)
+ctx.fillStyle = '#48cae4'
+ctx.font = 'bold 11px sans-serif'
+ctx.fillText('STAGE ' + (this.levelIdx + 1) + '/30 ▼', 385, 23)
+ctx.fillStyle = '#00ffaa'
+ctx.font = 'bold 11px sans-serif'
+ctx.strokeStyle = '#000000'
+ctx.lineWidth = 3
+ctx.strokeText('TAP RIGHT TO PLAY', 368, 198)
+ctx.fillText('TAP RIGHT TO PLAY', 368, 198)
+},
+drawPauseOverlay(ctx) {
+ctx.fillStyle = 'rgba(10, 3, 20, 0.86)'
+ctx.fillRect(105, 10, 320, 192)
+ctx.fillStyle = '#48cae4'
+ctx.font = 'bold 20px sans-serif'
+ctx.textAlign = 'center'
+ctx.fillText('PAUSED', 260, 42)
+const items = [
+{ y: 62, label: '▶  RESUME', col: '#00ffaa' },
+{ y: 98, label: '↻  RESTART STAGE', col: '#ffd60a' },
+{ y: 134, label: '🎭  CHANGE MASK', col: '#48cae4' },
+{ y: 170, label: '⌂  MAIN MENU', col: '#ff2a85' }
+]
+for (let it of items) {
+ctx.fillStyle = 'rgba(255, 255, 255, 0.06)'
+ctx.fillRect(165, it.y, 190, 28)
+ctx.strokeStyle = it.col
+ctx.lineWidth = 1.5
+ctx.strokeRect(165, it.y, 190, 28)
+ctx.fillStyle = it.col
+ctx.font = 'bold 12px sans-serif'
+ctx.fillText(it.label, 260, it.y + 18)
+}
+ctx.textAlign = 'left'
+},
+draw() {
+const ctx = this.ctx
+if (!ctx) return
+ctx.save()
+ctx.translate(212, 0)
+ctx.rotate(Math.PI / 2)
+if (this.state === 'main_menu') {
+this.drawMainMenu(ctx)
+ctx.restore()
+return
+}
+if (this.state === 'about') {
+this.drawAboutScreen(ctx)
+ctx.restore()
+return
+}
+if (this.shake > 0) {
+ctx.translate((Math.random() - 0.5) * 5, (Math.random() - 0.5) * 5)
+}
+ctx.fillStyle = '#1b263b'
+ctx.fillRect(0, 0, 520, 212)
+ctx.save()
+ctx.translate(-this.cam.x, -this.cam.y)
+ctx.fillStyle = 'rgba(255, 255, 255, 0.12)'
+ctx.fillRect(15, 115, 70, 3)
+ctx.fillRect(15, 242, 70, 3)
+this.drawDeLorean(ctx, 48, 180)
+ctx.fillStyle = '#241038'
+ctx.fillRect(145, 12, this.mapW - 155, this.mapH - 24)
+ctx.fillStyle = '#2c1445'
+for (let gx = 152; gx < this.mapW - 15; gx += 24) {
+for (let gy = 18; gy < this.mapH - 18; gy += 24) {
+if (((gx + gy) / 24) % 2 === 0) ctx.fillRect(gx, gy, 24, 24)
+}
+}
+for (let pr of this.props) {
+if (pr.type === 'carpet') {
+ctx.fillStyle = '#4a154b'
+ctx.fillRect(pr.x, pr.y, pr.w, pr.h)
+ctx.strokeStyle = '#ff2a85'
+ctx.strokeRect(pr.x + 2, pr.y + 2, pr.w - 4, pr.h - 4)
+} else if (pr.type === 'sofa') {
+ctx.fillStyle = '#0077b6'
+ctx.fillRect(pr.x, pr.y, pr.w, pr.h)
+ctx.strokeStyle = '#00f0ff'
+ctx.strokeRect(pr.x, pr.y, pr.w, pr.h)
+} else {
+ctx.fillStyle = '#6f4e37'
+ctx.fillRect(pr.x, pr.y, pr.w, pr.h)
+}
+}
+ctx.fillStyle = '#78001c'
+for (let bl of this.blood) {
+ctx.beginPath(); ctx.arc(bl.x, bl.y, bl.r, 0, Math.PI * 2); ctx.fill()
+}
+ctx.fillStyle = '#ffd31d'
+for (let cs of this.casings) ctx.fillRect(cs.x, cs.y, 2.5, 1.5)
+ctx.fillStyle = '#b5173e'
+for (let w of this.walls) {
+ctx.fillRect(w.x, w.y, w.w, w.h)
+ctx.strokeStyle = '#120814'
+ctx.lineWidth = 1
+ctx.strokeRect(w.x, w.y, w.w, w.h)
+}
+for (let d of this.doors) {
+ctx.fillStyle = '#e0fbfc'
+if (!d.open) ctx.fillRect(d.x, d.y, d.w, d.h)
+else if (d.vert) ctx.fillRect(d.x, d.y, 20, 4)
+else ctx.fillRect(d.x, d.y, 4, 20)
+}
+for (let it of this.items) {
+ctx.fillStyle = it.type === 'shotgun' ? '#ff9900' : (it.type === 'gun' ? '#00f0ff' : '#ffd31d')
+ctx.fillRect(it.x - 6, it.y - 2, 12, 4)
+}
+for (let en of this.enemies) {
+if (en.state === 'dead') {
+ctx.fillStyle = '#900020'
+ctx.beginPath(); ctx.arc(en.x, en.y, 9, 0, Math.PI * 2); ctx.fill()
+ctx.fillStyle = '#e0e0e0'
+ctx.fillRect(en.x - 6, en.y - 3, 12, 6)
+} else if (en.state === 'down') {
+ctx.fillStyle = '#ff9900'
+ctx.fillRect(en.x - 8, en.y - 5, 16, 10)
+} else {
+this.drawCharacter(ctx, en.x, en.y, en.angle, '#f1faee', '#ffb4a2', en.weapon, en.walkPhase, 0)
+}
+}
+const p = this.player
+if (this.state === 'play' && this.lockedEnemy) {
+const t = this.lockedEnemy
+const lockColor = this.lockedVisible ? '#ff2a85' : '#ffd31d'
+ctx.strokeStyle = this.lockedVisible ? 'rgba(255, 42, 133, 0.45)' : 'rgba(255, 211, 29, 0.25)'
+ctx.lineWidth = 1
+ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(t.x, t.y); ctx.stroke()
+const lockR = 13 + Math.sin(this.tick * 0.25) * 2
+ctx.strokeStyle = lockColor
+ctx.lineWidth = 2
+ctx.strokeRect(t.x - lockR, t.y - lockR, lockR * 2, lockR * 2)
+}
+if (p.swingAnim > 0) {
+ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)'
+ctx.lineWidth = 3
+ctx.beginPath(); ctx.arc(p.x, p.y, 22, p.angle - 0.9, p.angle + 0.9); ctx.stroke()
+}
+this.drawCharacter(ctx, p.x, p.y, p.angle, '#f8f9fa', this.getMasks()[this.maskIdx].color, p.weapon, p.walkPhase, p.swingAnim)
+ctx.fillStyle = '#fff200'
+for (let b of this.bullets) ctx.fillRect(b.x - 2, b.y - 2, 4, 4)
+for (let pt of this.particles) {
+ctx.fillStyle = pt.color
+ctx.fillRect(pt.x, pt.y, 2, 2)
+}
+ctx.restore()
+if (this.state === 'mask_select') {
+this.drawMaskOverlay(ctx)
+ctx.restore()
+return
+}
+ctx.fillStyle = 'rgba(0, 0, 0, 0.65)'
+ctx.fillRect(105, 6, 320, 22)
+ctx.fillStyle = '#48cae4'
+ctx.font = 'bold 12px sans-serif'
+ctx.fillText('II', 115, 21)
+ctx.fillStyle = '#ffffff'
+ctx.font = 'bold 11px sans-serif'
+ctx.fillText('STG ' + (this.levelIdx + 1) + '/30', 148, 21)
+ctx.fillStyle = this.combo > 1 ? '#ffd60a' : '#ffffff'
+ctx.fillText(this.score + ' PTS' + (this.combo > 1 ? ' x' + this.combo : ''), 295, 21)
+ctx.fillStyle = '#00ffaa'
+ctx.font = 'bold 12px sans-serif'
+ctx.fillText(p.ammo > 0 ? p.weapon.toUpperCase() + ': ' + p.ammo : p.weapon.toUpperCase(), 112, 198)
+ctx.strokeStyle = 'rgba(255,255,255,0.35)'
+ctx.lineWidth = 2
+ctx.beginPath(); ctx.arc(this.stickBase.x, this.stickBase.y, 34, 0, Math.PI * 2); ctx.stroke()
+ctx.fillStyle = 'rgba(0,255,170,0.65)'
+ctx.beginPath(); ctx.arc(this.stickPos.x, this.stickPos.y, 14, 0, Math.PI * 2); ctx.fill()
+ctx.fillStyle = 'rgba(255,42,133,0.28)'
+ctx.fillRect(435, 10, 75, 92)
+ctx.strokeStyle = '#ff2a85'
+ctx.strokeRect(435, 10, 75, 92)
+ctx.fillStyle = 'rgba(0,240,255,0.28)'
+ctx.fillRect(435, 110, 75, 92)
+ctx.strokeStyle = '#00f0ff'
+ctx.strokeRect(435, 110, 75, 92)
+ctx.fillStyle = '#ffffff'
+ctx.font = 'bold 20px sans-serif'
+ctx.fillText('R', 463, 63)
+ctx.fillText('L', 464, 163)
+if (this.state === 'pause') {
+this.drawPauseOverlay(ctx)
+ctx.restore()
+return
+}
+if (this.state !== 'play') {
+ctx.fillStyle = 'rgba(0,0,0,0.85)'
+ctx.fillRect(105, 12, 320, 188)
+ctx.font = 'bold 22px sans-serif'
+if (this.state === 'dead') {
+ctx.fillStyle = '#ff2a85'
+ctx.fillText('YOU ARE DEAD', 182, 92)
+ctx.fillStyle = '#ffffff'
+ctx.font = '13px sans-serif'
+ctx.fillText('TAP TO RESTART', 208, 125)
+} else if (this.state === 'clear') {
+ctx.fillStyle = '#00ffaa'
+ctx.fillText('STAGE ' + (this.levelIdx + 1) + ' CLEAR!', 172, 78)
+ctx.fillStyle = '#ffd60a'
+ctx.font = 'bold 26px sans-serif'
+ctx.fillText('GRADE: ' + this.clearGrade, 198, 118)
+ctx.fillStyle = '#ffffff'
+ctx.font = '13px sans-serif'
+ctx.fillText('TAP FOR NEXT STAGE', 194, 150)
+} else if (this.state === 'allclear') {
+ctx.fillStyle = '#ffd60a'
+ctx.fillText('ALL 30 STAGES CLEAR!', 145, 85)
+ctx.fillStyle = '#ffffff'
+ctx.font = '14px sans-serif'
+ctx.fillText('FINAL SCORE: ' + this.score, 190, 120)
+}
+}
+ctx.restore()
+}
+}
